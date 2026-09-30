@@ -53,11 +53,10 @@ vi.mock('@/server/db/model', () => ({
             cancelDeletion: vi.fn(),
             getUsersPendingHardDeletion: vi.fn(),
             executeHardDeletion: vi.fn(),
-            createUserCookieConsent: vi.fn(),
-            revokeUserCookieConsent: vi.fn(),
+            replaceUserCookieConsent: vi.fn(),
+            getActiveUserCookieConsent: vi.fn(),
             getLatestUserCookieConsent: vi.fn(),
-            createUserTermsAcceptance: vi.fn(),
-            revokeUserTermsAcceptance: vi.fn(),
+            replaceUserTermsAcceptance: vi.fn(),
             getLatestUserTermsAcceptance: vi.fn(),
             upsertUserPreference: vi.fn()
         },
@@ -925,8 +924,8 @@ describe('UserService', () => {
         };
 
         it('should successfully create new consent record', async () => {
-            mockDbUser.getOneById.mockResolvedValue(validUser);
-            mockDbUser.createUserCookieConsent.mockResolvedValue(mockConsent);
+            mockDbUser.getActiveUserCookieConsent.mockResolvedValue(null);
+            mockDbUser.replaceUserCookieConsent.mockResolvedValue(mockConsent);
 
             const result = await userService.createUserCookieConsent(
                 validUser.id,
@@ -935,22 +934,22 @@ describe('UserService', () => {
 
             expect(result).toHaveProperty('id');
             expect(result).toHaveProperty('consent', true);
-            expect(mockDbUser.createUserCookieConsent).toHaveBeenCalledWith(
+            expect(mockDbUser.replaceUserCookieConsent).toHaveBeenCalledWith(
                 validUser.id,
                 consentPayload
             );
         });
 
         it('should capture IP address and user agent from payload', async () => {
-            mockDbUser.getOneById.mockResolvedValue(validUser);
-            mockDbUser.createUserCookieConsent.mockResolvedValue(mockConsent);
+            mockDbUser.getActiveUserCookieConsent.mockResolvedValue(null);
+            mockDbUser.replaceUserCookieConsent.mockResolvedValue(mockConsent);
 
             await userService.createUserCookieConsent(
                 validUser.id,
                 consentPayload
             );
 
-            expect(mockDbUser.createUserCookieConsent).toHaveBeenCalledWith(
+            expect(mockDbUser.replaceUserCookieConsent).toHaveBeenCalledWith(
                 validUser.id,
                 expect.objectContaining({
                     userIpAddress: '127.0.0.1',
@@ -960,8 +959,8 @@ describe('UserService', () => {
         });
 
         it('should handle database errors properly', async () => {
-            mockDbUser.getOneById.mockResolvedValue(validUser);
-            mockDbUser.createUserCookieConsent.mockRejectedValue(
+            mockDbUser.getActiveUserCookieConsent.mockResolvedValue(null);
+            mockDbUser.replaceUserCookieConsent.mockRejectedValue(
                 new Error('Database error')
             );
 
@@ -974,8 +973,8 @@ describe('UserService', () => {
         });
 
         it('should return proper DTO structure', async () => {
-            mockDbUser.getOneById.mockResolvedValue(validUser);
-            mockDbUser.createUserCookieConsent.mockResolvedValue(mockConsent);
+            mockDbUser.getActiveUserCookieConsent.mockResolvedValue(null);
+            mockDbUser.replaceUserCookieConsent.mockResolvedValue(mockConsent);
 
             const result = await userService.createUserCookieConsent(
                 validUser.id,

@@ -20,13 +20,16 @@ import {
     ValidationError
 } from '@/server/error';
 import { type UserForGoogleCreate, type UserForLocalCreate } from './types';
-import { createUserDTO, getUserDataPermissionGroups } from './utils';
+import {
+    createCookieConsentDTO,
+    createUserDTO,
+    getUserDataPermissionGroups
+} from './utils';
 import db, { getUserSelect } from '@/server/db/model';
 import { Logger } from '@/server/logger';
 import { LogServiceMethod } from '@/server/logger';
 import { ApplicationErrorCode } from '@/common/constants/error-codes';
 import type {
-    ConsentCategory,
     CookieConsent,
     CookieConsentForCreate,
     CookieConsentForVerifyDTO
@@ -527,110 +530,54 @@ class UserService {
 
     /**
      * Records a new cookie consent decision for a user. If the new consent
-     * is identical to the latest stored consent, the write is skipped.
-     * Otherwise the previous consent is revoked before persisting the new one.
+     * is identical to the active stored consent, the write is skipped.
+     * Otherwise the active consent is revoked and the new one persisted.
      *
      * @param userId - Database ID of the consenting user.
      * @param payload - Consent details: categories, version, IP, and user agent.
      * @returns The active cookie consent record (newly created or existing duplicate).
      * @throws {NotFoundError} If the user does not exist.
-     * @throws {ServerError} If revoking the previous consent fails (prevents duplicate active consents).
-     *
-     * @remarks Revocation failure is treated as fatal to avoid duplicate active
-     * consent records, which would violate GDPR audit requirements.
      */
     @LogServiceMethod({ names: ['userId', 'payload'] })
     async createUserCookieConsent(
         userId: number,
         payload: CookieConsentForCreate
     ): Promise<CookieConsent> {
-        const user = await this.getUserById(userId);
+        const activeConsent = await db.user.getActiveUserCookieConsent(userId);
+        const activeConsentDto = activeConsent
+            ? createCookieConsentDTO(activeConsent)
+            : null;
 
-        if (!user) {
-            log.warn('createUserCookieConsent - user not found', { userId });
-            throw new NotFoundError(
-                'app.error.not-found',
-                ApplicationErrorCode.USER_NOT_FOUND
-            );
-        }
-
-        // if the new payload matches the latest stored consent, skip the write.
-        const latestConsent =
-            user.cookieConsent &&
-            Array.isArray(user.cookieConsent) &&
-            user.cookieConsent.length > 0
-                ? user.cookieConsent[0]
-                : null;
-
-        if (latestConsent && areConsentsEqual(latestConsent, payload)) {
+        if (activeConsentDto && areConsentsEqual(activeConsentDto, payload)) {
             log.trace(
                 'createUserCookieConsent - duplicate consent, skipping DB write',
-                {
-                    userId
-                }
+                { userId }
             );
 
-            const consentDto: CookieConsent = {
-                id: latestConsent.id.toString(),
-                userId: latestConsent.userId.toString(),
-                consent: latestConsent.consent,
-                accepted: latestConsent.accepted as ConsentCategory[],
-                version: latestConsent.version,
-                userIpAddress: latestConsent.userIpAddress ?? '',
-                userAgent: latestConsent.userAgent ?? '',
-                proofHash: latestConsent.proofHash,
-                createdAt: latestConsent.createdAt,
-                revokedAt: latestConsent.revokedAt ?? null,
-                updatedAt: latestConsent.updatedAt
-            };
-
-            return consentDto;
+            return activeConsentDto;
         }
-
-        // From here on, the consent is fresh new, revoke the previous if any and save the new one.
 
         try {
-            // db should always return only the latest cookie consent
-            if (latestConsent) {
-                await db.user.revokeUserCookieConsent(
-                    Number(latestConsent.id),
+            const consent = await db.user.replaceUserCookieConsent(
+                userId,
+                payload
+            );
+
+            return createCookieConsentDTO(consent);
+        } catch (error: unknown) {
+            if (isForeignKeyViolation(error)) {
+                log.warn('createUserCookieConsent - user not found', {
                     userId
+                });
+
+                throw new NotFoundError(
+                    'app.error.not-found',
+                    ApplicationErrorCode.USER_NOT_FOUND
                 );
             }
-        } catch (error) {
-            log.error(
-                'createUserCookieConsent - error revoking user cookie consent',
-                { userId, error }
-            );
 
-            /**
-             * Do NOT continue if the revocation fails.
-             * Allowing this to continue would result in a duplicate consent, which sounds really bad.
-             */
-            throw new ServerError(
-                'app.error.default',
-                500,
-                ApplicationErrorCode.DEFAULT
-            );
+            throw error;
         }
-
-        const consent = await db.user.createUserCookieConsent(userId, payload);
-
-        const consentDto: CookieConsent = {
-            id: consent.id.toString(),
-            userId: consent.userId.toString(),
-            consent: consent.consent,
-            accepted: consent.accepted as ConsentCategory[],
-            version: consent.version,
-            userIpAddress: consent.userIpAddress ?? '',
-            userAgent: consent.userAgent ?? '',
-            proofHash: consent.proofHash,
-            createdAt: consent.createdAt,
-            revokedAt: consent.revokedAt ?? null,
-            updatedAt: consent.updatedAt
-        };
-
-        return consentDto;
     }
 
     //~-----------------------------------------------------------------------------------------~//
@@ -638,69 +585,36 @@ class UserService {
     //~-----------------------------------------------------------------------------------------~//
 
     /**
-     * Records a new terms-of-service acceptance for a user.
-     * Revokes the previous active acceptance before persisting the new one.
+     * Records a new terms-of-service acceptance for a user. The active
+     * acceptance (if any) is revoked in the same transaction.
      *
      * @param userId - Database ID of the accepting user.
      * @param payload - Acceptance details: version, proof hash, IP, and user agent.
      * @throws {NotFoundError} If the user does not exist.
-     * @throws {ServerError} If revoking the previous acceptance fails (prevents duplicate active records).
-     *
-     * @remarks Revocation failure is treated as fatal to avoid multiple active
-     * acceptance records per user.
+     * @throws {ServerError} If the acceptance could not be recorded.
      */
     @LogServiceMethod({ names: ['userId', 'payload'] })
     async createUserTermsAcceptance(
         userId: number,
         payload: TermsAcceptanceForCreate
     ): Promise<void> {
-        const user = await this.getUserById(userId);
-
-        if (!user) {
-            log.warn('createUserTermsAcceptance - user not found', { userId });
-            throw new NotFoundError(
-                'app.error.not-found',
-                ApplicationErrorCode.USER_NOT_FOUND
-            );
-        }
-
-        // Get the latest active terms acceptance if any
-        const latestTermsAcceptance =
-            user.termsAcceptance &&
-            Array.isArray(user.termsAcceptance) &&
-            user.termsAcceptance.length > 0
-                ? user.termsAcceptance[0]
-                : null;
-
         try {
-            if (latestTermsAcceptance) {
-                await db.user.revokeUserTermsAcceptance(
-                    Number(latestTermsAcceptance.id),
+            await db.user.replaceUserTermsAcceptance(userId, payload);
+        } catch (error: unknown) {
+            // The user_id FK doubles as the user existence check.
+            if (isForeignKeyViolation(error)) {
+                log.warn('createUserTermsAcceptance - user not found', {
                     userId
+                });
+
+                throw new NotFoundError(
+                    'app.error.not-found',
+                    ApplicationErrorCode.USER_NOT_FOUND
                 );
             }
-        } catch (error) {
-            log.error(
-                'createUserTermsAcceptance - error revoking previous terms acceptance',
-                { userId, error }
-            );
 
-            /**
-             * Do NOT continue if the revocation fails.
-             * Allowing this to continue would result in multiple active terms acceptances.
-             */
-            throw new ServerError(
-                'app.error.default',
-                500,
-                ApplicationErrorCode.DEFAULT
-            );
-        }
-
-        try {
-            await db.user.createUserTermsAcceptance(userId, payload);
-        } catch (error) {
             log.error(
-                'createUserTermsAcceptance - error creating terms acceptance',
+                'createUserTermsAcceptance - error recording terms acceptance',
                 { userId, error }
             );
 
@@ -904,27 +818,20 @@ class UserService {
         userId: number,
         preferences: UserPreferences
     ): Promise<void> {
-        const user = await this.getUserById(userId);
+        try {
+            await db.user.upsertUserPreference(userId, preferences);
+        } catch (error: unknown) {
+            if (isForeignKeyViolation(error)) {
+                log.warn('updateUserPreferences - user not found', { userId });
 
-        if (!user) {
-            log.warn('updateUserPreferences - user not found', { userId });
-            throw new NotFoundError(
-                'app.error.not-found',
-                ApplicationErrorCode.USER_NOT_FOUND
-            );
+                throw new NotFoundError(
+                    'app.error.not-found',
+                    ApplicationErrorCode.USER_NOT_FOUND
+                );
+            }
+
+            throw error;
         }
-
-        const currentSettings: UserPreferences =
-            user.preferences && 'settings' in user.preferences
-                ? (user.preferences.settings as UserPreferences)
-                : (user.preferences as UserPreferences);
-
-        const preferencesForUpdate = {
-            ...currentSettings,
-            ...preferences
-        };
-
-        await db.user.upsertUserPreference(userId, preferencesForUpdate);
 
         return;
     }

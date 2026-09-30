@@ -1,6 +1,13 @@
 import type { Status, UserVisibilityGroup } from '@/common/types';
 import { UserDTO, UserRole } from '@/common/types';
-import type { User as UserFromDB } from '@/server/db/generated/prisma/client';
+import type {
+    CookieConsent as CookieConsentFromDB,
+    User as UserFromDB
+} from '@/server/db/generated/prisma/client';
+import type {
+    ConsentCategory,
+    CookieConsent
+} from '@/common/types/cookie-consent';
 import { serializeToPlain } from '@/server/utils/serialization';
 import { RequestContext } from '@/server/utils/reqwest/context';
 
@@ -46,4 +53,22 @@ export function createUserDTO(user: UserFromDB): UserDTO {
     };
 
     return serializeToPlain(UserDTO, normalized, groups) as UserDTO;
+}
+
+export function createCookieConsentDTO(
+    consent: CookieConsentFromDB
+): CookieConsent {
+    return {
+        id: consent.id.toString(),
+        userId: consent.userId.toString(),
+        consent: consent.consent,
+        accepted: consent.accepted as ConsentCategory[],
+        version: consent.version,
+        userIpAddress: consent.userIpAddress ?? '',
+        userAgent: consent.userAgent ?? '',
+        proofHash: consent.proofHash,
+        createdAt: consent.createdAt,
+        revokedAt: consent.revokedAt ?? null,
+        updatedAt: consent.updatedAt
+    };
 }

@@ -14,7 +14,6 @@ import type {
     Prisma,
     TermsAcceptance,
     User,
-    UserPreference,
     EmailChangeRequest
 } from '@/server/db/generated/prisma/client';
 import {
@@ -261,6 +260,21 @@ class UserModel {
         });
 
         return consent;
+    }
+
+    /**
+     * Get the user's current (not revoked) cookie consent, if any
+     * Query class -> C3
+     */
+    async getActiveUserCookieConsent(
+        userId: number
+    ): Promise<CookieConsent | null> {
+        log.trace('Getting active user cookie consent', { userId });
+
+        return prisma.cookieConsent.findFirst({
+            where: { userId, revokedAt: null },
+            orderBy: { createdAt: 'desc' }
+        });
     }
 
     /**
@@ -568,41 +582,24 @@ class UserModel {
     }
 
     /**
-     * Create a new user consent
+     * Record a new cookie consent, revoking every other active one.
      * Write class -> W3
      */
-    async createUserCookieConsent(
+    async replaceUserCookieConsent(
         userId: number,
         data: Omit<Prisma.CookieConsentCreateInput, 'user'>
     ): Promise<CookieConsent> {
-        log.trace('Creating user consent', { data });
+        log.trace('Replacing user consent', { userId, data });
 
-        const user = await prisma.user.findUnique({
-            where: { id: userId }
-        });
+        const consent = await prisma.$transaction(async (tx) => {
+            await tx.cookieConsent.updateMany({
+                where: { userId, revokedAt: null },
+                data: { revokedAt: new Date() }
+            });
 
-        const consent = await prisma.cookieConsent.create({
-            data: { ...data, userId }
-        });
-
-        await this.invalidateUserCache({ ...user });
-
-        return consent;
-    }
-
-    /**
-     * Revoke a user's cookie consent
-     * Write class -> W3
-     */
-    async revokeUserCookieConsent(
-        id: number,
-        userId: number
-    ): Promise<CookieConsent> {
-        log.trace('Updating user consent', { id, userId });
-
-        const consent = await prisma.cookieConsent.update({
-            where: { id, userId },
-            data: { revokedAt: new Date() }
+            return tx.cookieConsent.create({
+                data: { ...data, userId }
+            });
         });
 
         await this.invalidateUserCache({ id: userId });
@@ -611,37 +608,24 @@ class UserModel {
     }
 
     /**
-     * Create a new user terms acceptance record
+     * Record a new terms acceptance, revoking every other active one.
      * Write class -> W3
      */
-    async createUserTermsAcceptance(
+    async replaceUserTermsAcceptance(
         userId: number,
         data: Omit<Prisma.TermsAcceptanceCreateInput, 'user'>
     ): Promise<TermsAcceptance> {
-        log.trace('Creating user terms acceptance', { data });
+        log.trace('Replacing user terms acceptance', { userId, data });
 
-        const termsAcceptance = await prisma.termsAcceptance.create({
-            data: { ...data, userId }
-        });
+        const termsAcceptance = await prisma.$transaction(async (tx) => {
+            await tx.termsAcceptance.updateMany({
+                where: { userId, revokedAt: null },
+                data: { revokedAt: new Date() }
+            });
 
-        await this.invalidateUserCache({ id: userId });
-
-        return termsAcceptance;
-    }
-
-    /**
-     * Revoke a user's terms acceptance
-     * Write class -> W3
-     */
-    async revokeUserTermsAcceptance(
-        id: number,
-        userId: number
-    ): Promise<TermsAcceptance> {
-        log.trace('Revoking user terms acceptance', { id, userId });
-
-        const termsAcceptance = await prisma.termsAcceptance.update({
-            where: { id, userId },
-            data: { revokedAt: new Date() }
+            return tx.termsAcceptance.create({
+                data: { ...data, userId }
+            });
         });
 
         await this.invalidateUserCache({ id: userId });
@@ -751,34 +735,17 @@ class UserModel {
     async upsertUserPreference(
         userId: number,
         settings: Prisma.InputJsonValue
-    ): Promise<UserPreference> {
+    ): Promise<void> {
         log.trace('Merging user preferences', { userId, settings });
 
         const jsonSettings = (settings ?? {}) as Prisma.InputJsonObject;
 
         //? Note: `prisma.$queryRawTyped` is used because the jsonb concat (||)
-        //? operator is not yet available in the prisma client api.
+        //? operator is not yet available in the prisma client api. The merge
+        //? with the stored settings happens in the query itself.
         await prisma.$queryRawTyped(upsertUserPreference(userId, jsonSettings));
 
-        // Fetch the latest preference so callers receive the fully-merged value
-        const preference = await prisma.userPreference.findUnique({
-            where: { userId }
-        });
-
         await this.invalidateUserCache({ id: userId });
-
-        if (!preference) {
-            log.warn('Failed to upsert user preference', { userId });
-
-            throw new ServerError(
-                'app.error.infrastructure',
-                500,
-                ApplicationErrorCode.DEFAULT,
-                { userId }
-            );
-        }
-
-        return preference;
     }
 
     //~=========================================================================================~//
