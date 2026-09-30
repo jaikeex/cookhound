@@ -18,6 +18,7 @@ import type {
 } from '@/server/db/generated/prisma/client';
 import {
     getUserLastViewedRecipes,
+    registerUserRecipeVisit,
     upsertUserPreference
 } from '@/server/db/generated/prisma/sql';
 import { ANONYMOUS_USER_ID } from '@/common/constants';
@@ -30,6 +31,9 @@ const log = Logger.getInstance('user-model');
 //~=============================================================================================~//
 //$                                            TYPES                                            $//
 //~=============================================================================================~//
+
+/** How many recently viewed recipes are kept per user. */
+const MAX_VIEWED_RECIPES = 10;
 
 export type GetUsersOptions = {
     page: number;
@@ -174,7 +178,7 @@ class UserModel {
      */
     async getLastViewedRecipes(
         userId: number,
-        limit: number = 10
+        limit: number = MAX_VIEWED_RECIPES
     ): Promise<getUserLastViewedRecipes.Result[]> {
         log.trace("Getting user's last viewed recipes", { userId });
 
@@ -678,53 +682,9 @@ class UserModel {
             recipeId
         });
 
-        const MAX_VIEWED_RECIPES = 10;
-
-        await prisma.$transaction(async (tx) => {
-            // First, upsert the current recipe visit
-            await tx.userVisitedRecipe.upsert({
-                where: {
-                    unique_user_recipe_visit: {
-                        userId,
-                        recipeId
-                    }
-                },
-                update: {
-                    visitedAt: new Date()
-                },
-                create: {
-                    userId,
-                    recipeId,
-                    visitedAt: new Date()
-                }
-            });
-
-            const totalVisited = await tx.userVisitedRecipe.count({
-                where: { userId }
-            });
-
-            if (totalVisited > MAX_VIEWED_RECIPES) {
-                const recipesToRemove = await tx.userVisitedRecipe.findMany({
-                    where: { userId },
-                    orderBy: { visitedAt: 'asc' },
-                    take: totalVisited - MAX_VIEWED_RECIPES,
-                    select: { userId: true, recipeId: true }
-                });
-
-                if (recipesToRemove.length > 0) {
-                    await tx.userVisitedRecipe.deleteMany({
-                        where: {
-                            userId,
-                            recipeId: {
-                                in: recipesToRemove.map(
-                                    (r: { recipeId: number }) => r.recipeId
-                                )
-                            }
-                        }
-                    });
-                }
-            }
-        });
+        await prisma.$queryRawTyped(
+            registerUserRecipeVisit(userId, recipeId, MAX_VIEWED_RECIPES)
+        );
     }
 
     /**
