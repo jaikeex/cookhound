@@ -41,6 +41,7 @@ import {
 } from '@/server/utils/crypto';
 import { serializeTermsContent } from '@/server/utils/terms';
 import { serializeConsentContent } from '@/server/utils/consent';
+import { isForeignKeyViolation } from '@/server/utils/error';
 import { assertSelf } from '@/server/utils/reqwest/guards';
 import { sessions } from '@/server/utils/session/manager';
 import { redisClient } from '@/server/integrations';
@@ -374,12 +375,17 @@ class UserService {
             );
         }
 
-        for (const i of ingredients) {
-            const ingredient = await db.ingredient.getOneById(i.id);
-
-            if (!ingredient) {
-                log.warn('createShoppingList - ingredient not found', {
-                    ingredientId: i.id
+        try {
+            await db.shoppingList.upsertShoppingList(
+                userId,
+                recipeId,
+                ingredients
+            );
+        } catch (error: unknown) {
+            if (isForeignKeyViolation(error)) {
+                log.warn('createShoppingList - unknown ingredient or recipe', {
+                    recipeId,
+                    ingredients
                 });
 
                 throw new ValidationError(
@@ -387,9 +393,9 @@ class UserService {
                     ApplicationErrorCode.MISSING_FIELD
                 );
             }
-        }
 
-        await db.shoppingList.upsertShoppingList(userId, recipeId, ingredients);
+            throw error;
+        }
 
         const result = this.getShoppingList(userId);
 
@@ -444,7 +450,23 @@ class UserService {
             return [];
         }
 
-        await db.shoppingList.upsertShoppingList(userId, recipeId, updates);
+        try {
+            await db.shoppingList.upsertShoppingList(userId, recipeId, updates);
+        } catch (error: unknown) {
+            if (isForeignKeyViolation(error)) {
+                log.warn('updateShoppingList - unknown ingredient or recipe', {
+                    recipeId,
+                    updates
+                });
+
+                throw new ValidationError(
+                    undefined,
+                    ApplicationErrorCode.MISSING_FIELD
+                );
+            }
+
+            throw error;
+        }
 
         const result = this.getShoppingList(userId);
 

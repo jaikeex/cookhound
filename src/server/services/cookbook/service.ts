@@ -6,7 +6,11 @@ import { assertAuthenticated } from '@/server/utils/reqwest/guards';
 import { randomUUID } from 'crypto';
 import db from '@/server/db/model';
 import { NotFoundError, ServerError } from '@/server/error';
-import { InfrastructureErrorCode } from '@/common/constants/error-codes';
+import {
+    ApplicationErrorCode,
+    InfrastructureErrorCode
+} from '@/common/constants/error-codes';
+import { isForeignKeyViolation } from '@/server/utils/error';
 import {
     canListCookbook,
     canViewCookbook,
@@ -138,6 +142,7 @@ class CookbookService {
      * @param recipeId - Database ID of the recipe to add.
      * @returns `{ success: true }` on insert, `{ success: false }` if already present.
      * @throws {AuthErrorForbidden} If the caller is not the cookbook owner.
+     * @throws {NotFoundError} If the recipe does not exist.
      */
     @LogServiceMethod({ names: ['cookbookId', 'recipeId'] })
     async addRecipeToCookbook(
@@ -152,6 +157,20 @@ class CookbookService {
 
             return { success: true };
         } catch (error: unknown) {
+            // Cookbook existence is covered by the ownership check above, so a
+            // FK violation here can only mean the recipe does not exist.
+            if (isForeignKeyViolation(error)) {
+                log.warn('addRecipeToCookbook - recipe not found', {
+                    cookbookId,
+                    recipeId
+                });
+
+                throw new NotFoundError(
+                    'app.error.not-found',
+                    ApplicationErrorCode.RECIPE_NOT_FOUND
+                );
+            }
+
             if (
                 error instanceof ServerError &&
                 error.code === InfrastructureErrorCode.DB_CONSTRAINT_VIOLATION

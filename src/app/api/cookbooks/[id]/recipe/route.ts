@@ -43,7 +43,7 @@ const CookbookRecipeReorderSchema = z.strictObject({
  * - 200: Success, if the recipe is added to the cookbook.
  * - 204: No Content, if the recipe is already in the cookbook.
  * - 400: Bad Request, if the recipe ID is not a number.
- * - 404: Not Found, if the cookbook is not found.
+ * - 404: Not Found, if the cookbook or the recipe is not found.
  * - 500: Internal Server Error, if there is another error during the addition process.
  */
 async function postHandler(request: NextRequest) {
@@ -158,6 +158,7 @@ registerRouteDocs('/api/cookbooks/{id}/recipe', {
             200: 'Recipe added',
             400: 'Validation failed',
             401: 'Not authenticated',
+            404: 'Cookbook or recipe not found',
             409: 'Recipe already in cookbook',
             429: 'Rate limit exceeded'
         }
