@@ -453,10 +453,8 @@ class UserModel {
             }
         });
 
-        // No user fields change yet, but still invalidate cache in case callers
-        // read user relations that depend on email change requests.
-        await this.invalidateUserCache({ id: userId });
-
+        // No cached user read includes the email change request, so only the
+        // token lookups need dropping, not the user's entries.
         await invalidateTags([
             CACHE_TAGS.emailChangeRequest.byToken(token),
             ...(previous && previous.token !== token
@@ -516,7 +514,6 @@ class UserModel {
                 where: { token }
             });
 
-            await this.invalidateUserCache({ id: deleted.userId });
             await invalidateTags([
                 CACHE_TAGS.emailChangeRequest.byToken(token)
             ]);
@@ -557,9 +554,11 @@ class UserModel {
             await tx.emailChangeRequest.delete({ where: { token } });
         });
 
-        // Invalidate cache for the affected user so subsequent reads get fresh data
-        await this.invalidateUserCache({ id: userId });
-        await invalidateTags([CACHE_TAGS.emailChangeRequest.byToken(token)]);
+        // The user tag also covers the lookup cached under the old email.
+        await invalidateTags([
+            CACHE_TAGS.user.entity(userId),
+            CACHE_TAGS.emailChangeRequest.byToken(token)
+        ]);
     }
 
     //~=========================================================================================~//
@@ -980,9 +979,8 @@ class UserModel {
             });
         });
 
-        await this.invalidateUserCache({ id: userId });
-
         await invalidateTags([
+            CACHE_TAGS.user.entity(userId),
             ...this.reparentedRecipeTags(userId, recipes),
             ...this.reparentedCookbookTags(userId, cookbooks)
         ]);
