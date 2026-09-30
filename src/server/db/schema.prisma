@@ -81,7 +81,7 @@ model CookieConsent {
   user User @relation(fields: [userId], references: [id])
 
   /// Indexes
-  @@index([id, userId])
+  @@index([userId, createdAt(sort: Desc)])
   @@map("cookie_consents")
 }
 
@@ -100,7 +100,8 @@ model TermsAcceptance {
   user User @relation(fields: [userId], references: [id])
 
   /// Indexes
-  @@index([id, userId])
+  /// Serves the latest-acceptance-per-user lookups (self projection, verify, hard delete).
+  @@index([userId, createdAt(sort: Desc)])
   @@map("terms_acceptances")
 }
 
