@@ -978,10 +978,13 @@ class UserService {
             );
         }
 
-        const user = await db.user.getOneByEmail(
-            email,
-            getUserSelect(['self'])
-        );
+        const user = await db.user.getOneByEmail(email, {
+            id: true,
+            email: true,
+            username: true,
+            emailVerified: true,
+            authType: true
+        });
 
         if (!user) {
             log.info('sendPasswordResetEmail - user not found (silent no-op)', {
