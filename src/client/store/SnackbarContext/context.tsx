@@ -24,11 +24,12 @@ const SNACKBAR_POSITIONS: readonly SnackbarPosition[] = ['top', 'bottom'];
 /**
  * One fixed flex column per position, so each snackbar takes its real height and wrapped
  * messages push the next one along instead of overlapping it. The newest
- * alert sits nearest the screen edge: first at the top, last at the bottom,
- * where the stack also has to clear the mobile bottom navigation hidden from md up.
+ * alert sits nearest the screen edge: first at the top, last at the bottom.
+ * The top stack clears the fixed top navigation (h-14), the bottom one the
+ * mobile bottom navigation hidden from md up.
  */
 const STACK_CLASSNAME: Record<SnackbarPosition, string> = {
-    top: 'top-4 flex-col',
+    top: 'top-[4.5rem] flex-col',
     bottom: 'bottom-[4.5rem] md:bottom-4 flex-col-reverse'
 };
 
