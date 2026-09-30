@@ -1,9 +1,10 @@
 import type {
-    ShoppingListIngredientDTO,
+    ShoppingListDTO,
     ShoppingListIngredientPayload
 } from '@/common/types';
 import { prisma } from '@/server/integrations';
 import { Logger } from '@/server/logger';
+import { upsertShoppingListItems } from '@/server/db/generated/prisma/sql';
 
 //|=============================================================================================|//
 
@@ -24,35 +25,55 @@ class ShoppingListModel {
     //~=========================================================================================~//
 
     /**
-     * Get the shopping list for a user
+     * Get the shopping list for a user, grouped by recipe. Recipe groups keep
+     * the order of their first ingredient; ingredients keep their list order.
      * Query class -> C3
      */
-    async getShoppingList(
-        userId: number
-    ): Promise<ShoppingListIngredientDTO[]> {
+    async getShoppingList(userId: number): Promise<ShoppingListDTO[]> {
         log.trace('Getting shopping list', { userId });
 
         const shoppingList = await prisma.shoppingListIngredient.findMany({
             where: { userId },
-            include: {
-                ingredient: true
+            select: {
+                recipeId: true,
+                ingredientId: true,
+                quantity: true,
+                marked: true,
+                ingredient: { select: { name: true } },
+                recipe: {
+                    select: {
+                        id: true,
+                        displayId: true,
+                        title: true,
+                        portionSize: true
+                    }
+                }
             },
             orderBy: {
                 ingredientOrder: 'asc'
             }
         });
 
-        if (!shoppingList) {
-            return [];
+        const groups = new Map<number, ShoppingListDTO>();
+
+        for (const item of shoppingList) {
+            let group = groups.get(item.recipeId);
+
+            if (!group) {
+                group = { recipe: item.recipe, ingredients: [] };
+                groups.set(item.recipeId, group);
+            }
+
+            group.ingredients.push({
+                recipeId: item.recipeId,
+                id: item.ingredientId,
+                name: item.ingredient.name,
+                quantity: item.quantity,
+                marked: item.marked
+            });
         }
 
-        return shoppingList.map((item) => ({
-            recipeId: item.recipeId,
-            id: item.ingredientId,
-            name: item.ingredient.name,
-            quantity: item.quantity,
-            marked: item.marked
-        }));
+        return [...groups.values()];
     }
 
     //~=========================================================================================~//
@@ -70,135 +91,48 @@ class ShoppingListModel {
         userId: number,
         recipeId: number,
         data: ShoppingListIngredientPayload[]
-    ): Promise<ShoppingListIngredientDTO[]> {
+    ): Promise<void> {
         log.trace('Creating/updating shopping list', {
             userId,
             recipeId,
             data
         });
 
-        const shoppingList = await prisma.$transaction(async (tx) => {
-            //|---------------------------------------------------------------------------------|//
-            //?                                      SETUP                                      ?//
-            //|---------------------------------------------------------------------------------|//
+        await prisma.$queryRawTyped(
+            upsertShoppingListItems(userId, recipeId, this.toItemsParam(data))
+        );
+    }
 
-            // Get current shopping list items for this user to check for existing ingredients
-            const existingItems = await tx.shoppingListIngredient.findMany({
-                where: { userId, recipeId },
-                select: {
-                    ingredientId: true,
-                    quantity: true,
-                    ingredientOrder: true,
-                    marked: true
-                }
-            });
+    /**
+     * Write class -> W1
+     * Replaces all of a recipe's entries on the user's shopping list.
+     */
+    async replaceShoppingList(
+        userId: number,
+        recipeId: number,
+        data: ShoppingListIngredientPayload[]
+    ): Promise<void> {
+        log.trace('Replacing shopping list', { userId, recipeId, data });
 
-            // Create a map for quick lookup of existing items
-            const existingItemsMap = new Map(
-                existingItems.map((item) => [
-                    item.ingredientId,
-                    {
-                        quantity: item.quantity,
-                        order: item.ingredientOrder,
-                        marked: item.marked
-                    }
-                ])
-            );
-
-            // Get the maximum existing ingredientOrder for this user to avoid conflicts
-            const maxOrder = existingItems.reduce(
-                (max, item) => Math.max(max, item.ingredientOrder),
-                0
-            );
-
-            const nextOrder = maxOrder + 1;
-
-            // Process each ingredient using upsert to handle updates and creates
-            const upsertPromises = data.map((ingredient, index) => {
-                const existing = existingItemsMap.get(ingredient.id);
-
-                //|---------------------------------------------------------------------------------|//
-                //?                                   ORDER LOGIC                                   ?//
-                //|---------------------------------------------------------------------------------|//
-
-                // For creation/updating, don't reorder - keep existing order or append new items
-                // The index addition here can result in gaps in the order, this is not a problem.
-                const targetOrder = existing
-                    ? existing.order
-                    : nextOrder + index;
-
-                //|---------------------------------------------------------------------------------|//
-                //?                                   UPDATE CHECK                                  ?//
-                //|---------------------------------------------------------------------------------|//
-
-                let needsUpdate: boolean = false;
-
-                if (existing && existing.quantity !== ingredient.quantity) {
-                    needsUpdate = true;
-                }
-
-                if (
-                    existing &&
-                    ingredient.marked !== undefined &&
-                    existing?.marked !== ingredient.marked
-                ) {
-                    needsUpdate = true;
-                }
-
-                //|---------------------------------------------------------------------------------|//
-                //?                                      QUERY                                      ?//
-                //|---------------------------------------------------------------------------------|//
-
-                return tx.shoppingListIngredient.upsert({
-                    where: {
-                        userId_ingredientId_recipeId: {
-                            userId,
-                            ingredientId: ingredient.id,
-                            recipeId
-                        }
-                    },
-                    update: needsUpdate
-                        ? {
-                              quantity:
-                                  ingredient.quantity ?? existing?.quantity,
-                              marked:
-                                  ingredient.marked ?? existing?.marked ?? false
-                          }
-                        : {},
-                    create: {
-                        quantity: ingredient.quantity ?? existing?.quantity,
-                        ingredientId: ingredient.id,
-                        userId,
-                        recipeId,
-                        ingredientOrder: targetOrder,
-                        marked: ingredient.marked ?? existing?.marked ?? false
-                    },
-                    include: {
-                        ingredient: true
-                    }
-                });
-            });
-
-            //|-------------------------------------------------------------------------------------|//
-            //?                                  EXECUTE AND RETURN                                 ?//
-            //|-------------------------------------------------------------------------------------|//
-
-            const upsertedItems = await Promise.all(upsertPromises);
-
-            const result: ShoppingListIngredientDTO[] = upsertedItems.map(
-                (item) => ({
-                    recipeId: item.recipeId,
-                    name: item.ingredient.name,
-                    id: item.ingredientId,
-                    quantity: item.quantity,
-                    marked: item.marked
-                })
-            );
-
-            return result;
+        const clear = prisma.shoppingListIngredient.deleteMany({
+            where: { userId, recipeId }
         });
 
-        return shoppingList;
+        if (data.length === 0) {
+            await clear;
+            return;
+        }
+
+        await prisma.$transaction([
+            clear,
+            prisma.$queryRawTyped(
+                upsertShoppingListItems(
+                    userId,
+                    recipeId,
+                    this.toItemsParam(data)
+                )
+            )
+        ]);
     }
 
     /**
@@ -210,6 +144,23 @@ class ShoppingListModel {
         await prisma.shoppingListIngredient.deleteMany({
             where: { userId, recipeId: recipeId ?? undefined }
         });
+    }
+
+    //~=========================================================================================~//
+    //$                                      PRIVATE METHODS                                    $//
+    //~=========================================================================================~//
+
+    /**
+     * Shape the payload for upsertShoppingListItems.sql.
+     */
+    private toItemsParam(data: ShoppingListIngredientPayload[]) {
+        return {
+            items: data.map((item) => ({
+                id: item.id,
+                quantity: item.quantity,
+                ...(item.marked !== undefined && { marked: item.marked })
+            }))
+        };
     }
 }
 

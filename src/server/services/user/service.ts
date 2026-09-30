@@ -294,49 +294,12 @@ class UserService {
      * @param userId - Database ID of the owning user.
      * @returns Shopping list entries grouped by recipe.
      * @throws {AuthErrorUnauthorized} If the caller is not the owning user.
-     * @throws {NotFoundError} If a referenced recipe no longer exists.
      */
     @LogServiceMethod({ names: ['userId'] })
     async getShoppingList(userId: number): Promise<ShoppingListDTO[]> {
         assertSelf(userId);
 
-        const shoppingList = await db.shoppingList.getShoppingList(userId);
-
-        const uniqueRecipeIdList = [
-            ...new Set(shoppingList.map((item) => item.recipeId))
-        ];
-
-        // Resolve every referenced recipe in parallel here. Each getOneById is
-        // cached individually, so this way remove unnecessary roundtrips.
-        const recipeList = await Promise.all(
-            uniqueRecipeIdList.map((recipeId) => db.recipe.getOneById(recipeId))
-        );
-
-        return uniqueRecipeIdList.map((recipeId, index) => {
-            const recipe = recipeList[index];
-
-            if (!recipe || !recipe.displayId || !recipe.title || !recipe.id) {
-                log.warn('getShoppingList - recipe not found', { recipeId });
-                throw new NotFoundError(
-                    'app.error.not-found',
-                    ApplicationErrorCode.RECIPE_NOT_FOUND
-                );
-            }
-
-            const ingredients = shoppingList.filter(
-                (item) => item.recipeId === recipeId
-            );
-
-            return {
-                recipe: {
-                    id: recipe.id,
-                    displayId: recipe.displayId,
-                    title: recipe.title,
-                    portionSize: recipe.portionSize
-                },
-                ingredients
-            };
-        });
+        return db.shoppingList.getShoppingList(userId);
     }
 
     //~-----------------------------------------------------------------------------------------~//
@@ -443,15 +406,12 @@ class UserService {
             );
         }
 
-        await db.shoppingList.deleteShoppingList(userId, recipeId);
-
-        if (updates.length === 0) {
-            log.trace('updateShoppingListOrder - no updates', { updates });
-            return [];
-        }
-
         try {
-            await db.shoppingList.upsertShoppingList(userId, recipeId, updates);
+            await db.shoppingList.replaceShoppingList(
+                userId,
+                recipeId,
+                updates
+            );
         } catch (error: unknown) {
             if (isForeignKeyViolation(error)) {
                 log.warn('updateShoppingList - unknown ingredient or recipe', {
@@ -466,6 +426,11 @@ class UserService {
             }
 
             throw error;
+        }
+
+        if (updates.length === 0) {
+            log.trace('updateShoppingListOrder - no updates', { updates });
+            return [];
         }
 
         const result = this.getShoppingList(userId);
