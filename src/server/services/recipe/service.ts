@@ -14,7 +14,6 @@ import {
     NotFoundError,
     ValidationError
 } from '@/server/error';
-import type { Rating } from '@/server/db/generated/prisma/client';
 import { Logger, LogServiceMethod } from '@/server/logger';
 import { RequestContext } from '@/server/utils/reqwest/context';
 import { generateRecipeDisplayId, isDisplayIdCollision } from './utils';
@@ -545,45 +544,18 @@ class RecipeService {
             );
         }
 
-        const authorId = RequestContext.getUserId();
+        const userId = RequestContext.getUserId();
 
-        if (!authorId) {
+        if (!userId) {
             log.warn('rateRecipe - anonymous call');
             throw new AuthErrorUnauthorized();
         }
 
         const recipe = await this.getRecipeById(recipeId);
 
-        const existingRating: Rating | null =
-            await db.rating.getOneByUserIdAndRecipeId(authorId, recipeId);
+        const aggregates = await db.rating.upsertOne(userId, recipeId, rating);
 
-        log.trace('rateRecipe - existing rating', { existingRating });
-
-        if (existingRating) {
-            await db.rating.updateOne(authorId, recipeId, {
-                rating
-            });
-        } else {
-            await db.rating.createOne(authorId, recipeId, {
-                rating
-            });
-        }
-
-        const allRatings = await db.rating.getAllByRecipeId(recipeId);
-
-        const sumOfRatings = allRatings.reduce(
-            (acc, rating) => acc + Number(rating.rating),
-            0
-        );
-
-        const averageRating = sumOfRatings / allRatings.length;
-
-        log.trace('rateRecipe - new average rating', { averageRating });
-
-        await db.recipe.updateOneById(recipeId, {
-            rating: averageRating,
-            timesRated: allRatings.length
-        });
+        log.trace('rateRecipe - new aggregates', aggregates);
 
         try {
             await revalidateRouteCache(ROUTES.recipe.detail(recipe.displayId));
@@ -598,8 +570,8 @@ class RecipeService {
         }
 
         try {
-            const updatedRecipe = await this.getRecipeById(recipeId);
-            await recipeSearchIndex.upsert(updatedRecipe);
+            // Only the aggregates changed, so the recipe read above is current otherwise.
+            await recipeSearchIndex.upsert({ ...recipe, ...aggregates });
         } catch (error: unknown) {
             // This is an error that needs to be raised and adressed, Failing to keep the search
             // index up to date could lead to shitty user experience.

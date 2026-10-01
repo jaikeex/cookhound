@@ -5,11 +5,11 @@ import {
     generateCacheKey,
     invalidateTags
 } from '@/server/db/model/model-cache';
-import { NotFoundError } from '@/server/error';
-import { ApplicationErrorCode } from '@/common/constants/error-codes';
+import { InfrastructureError } from '@/server/error';
+import { InfrastructureErrorCode } from '@/common/constants/error-codes';
 import { prisma } from '@/server/integrations';
 import { Logger } from '@/server/logger';
-import type { Prisma, Recipe } from '@/server/db/generated/prisma/client';
+import type { Prisma } from '@/server/db/generated/prisma/client';
 import type { RecipeFilterParams } from '@/common/types';
 import {
     getRecipeByDisplayId,
@@ -18,12 +18,21 @@ import {
     getManyRecipes,
     searchRecipes,
     getUserRecipes,
-    searchUserRecipes
+    searchUserRecipes,
+    lockRecipeForUpdate
 } from '@/server/db/generated/prisma/sql';
 
 //|=============================================================================================|//
 
 const log = Logger.getInstance('recipe-model');
+
+/**
+ * Interactive transaction client of the extended prisma client. The base
+ * Prisma.TransactionClient is not assignable from it.
+ */
+type TransactionClient = Parameters<
+    Parameters<typeof prisma.$transaction>[0]
+>[0];
 
 class RecipeModel {
     //~=========================================================================================~//
@@ -541,7 +550,7 @@ class RecipeModel {
     //~=========================================================================================~//
 
     /**
-     * Create a new recipe
+     * Create a new recipe. Returns only the new identity.
      * Write class -> W3
      */
     async createOne(data: {
@@ -557,7 +566,7 @@ class RecipeModel {
             category?: string | null;
         }[];
         tags: { id: number }[];
-    }): Promise<Recipe> {
+    }): Promise<{ id: number; displayId: string }> {
         log.trace('Creating recipe', {
             title: data.recipe.title,
             authorId: data.authorId
@@ -565,127 +574,61 @@ class RecipeModel {
 
         let createdNewIngredient = false;
 
-        const { payload: createdRecipe, identity } = await prisma.$transaction(
-            async (tx) => {
-                log.trace('Creating recipe object', {
-                    title: data.recipe.title,
-                    authorId: data.authorId
-                });
+        const identity = await prisma.$transaction(async (tx) => {
+            log.trace('Creating recipe object', {
+                title: data.recipe.title,
+                authorId: data.authorId
+            });
 
-                const recipe = await tx.recipe.create({
-                    data: {
-                        ...data.recipe,
-                        author: {
-                            connect: {
-                                id: data.authorId
-                            }
+            const recipe = await tx.recipe.create({
+                data: {
+                    ...data.recipe,
+                    author: {
+                        connect: {
+                            id: data.authorId
                         }
                     }
+                },
+                select: { id: true, displayId: true }
+            });
+
+            log.trace('Creating instructions', { recipeId: recipe.id });
+
+            if (data.instructions.length > 0) {
+                await tx.instruction.createMany({
+                    data: data.instructions.map((text, index) => ({
+                        recipeId: recipe.id,
+                        step: index + 1,
+                        text
+                    }))
                 });
-
-                const identity = {
-                    id: recipe.id,
-                    displayId: recipe.displayId
-                };
-
-                log.trace('Creating instructions', { recipeId: recipe.id });
-
-                if (data.instructions.length > 0) {
-                    await tx.instruction.createMany({
-                        data: data.instructions.map((text, index) => ({
-                            recipeId: recipe.id,
-                            step: index + 1,
-                            text
-                        }))
-                    });
-                }
-
-                log.trace('Creating ingredients', { recipeId: recipe.id });
-
-                if (data.ingredients.length > 0) {
-                    // Calculate orders
-                    const categoryOrders = this.calculateCategoryOrders(
-                        data.ingredients
-                    );
-
-                    const ingredientOrders = this.calculateIngredientOrders(
-                        data.ingredients
-                    );
-
-                    if (!ingredientOrders || !Array.isArray(ingredientOrders)) {
-                        return { payload: recipe, identity };
-                    }
-
-                    for (let i = 0; i < data.ingredients.length; i++) {
-                        const ingredientData = data.ingredients[i];
-
-                        const categoryOrder = categoryOrders[i];
-                        const ingredientOrder = ingredientOrders[i];
-
-                        if (!ingredientData || ingredientOrder === undefined) {
-                            continue;
-                        }
-
-                        // Only create ingredient if it doesn't already exist
-                        let ingredient = await tx.ingredient.findUnique({
-                            where: { name: ingredientData.name }
-                        });
-
-                        if (!ingredient) {
-                            ingredient = await tx.ingredient.create({
-                                data: { name: ingredientData.name }
-                            });
-                            createdNewIngredient = true;
-                        }
-
-                        // Create recipe-ingredient relation
-                        await tx.recipeIngredient.create({
-                            data: {
-                                recipeId: recipe.id,
-                                ingredientId: ingredient.id,
-                                quantity: ingredientData.quantity,
-                                category: ingredientData.category || null,
-                                categoryOrder,
-                                ingredientOrder
-                            }
-                        });
-                    }
-                }
-
-                log.trace('Creating tags', { recipeId: recipe.id });
-
-                if (data.tags.length > 0) {
-                    await tx.recipeTag.createMany({
-                        data: data.tags.map((tag) => ({
-                            recipeId: recipe.id,
-                            tagId: tag.id
-                        }))
-                    });
-                }
-
-                log.trace('Recipe successfully created', {
-                    recipeId: recipe.id
-                });
-
-                return {
-                    payload: (await tx.recipe.findUnique({
-                        where: { id: recipe.id },
-                        include: {
-                            ingredients: {
-                                include: {
-                                    ingredient: true
-                                },
-                                orderBy: {
-                                    ingredientOrder: 'asc'
-                                }
-                            },
-                            instructions: true
-                        }
-                    })) as Recipe,
-                    identity
-                };
             }
-        );
+
+            log.trace('Creating ingredients', { recipeId: recipe.id });
+
+            createdNewIngredient = await this.linkIngredients(
+                tx,
+                recipe.id,
+                data.ingredients
+            );
+
+            log.trace('Creating tags', { recipeId: recipe.id });
+
+            if (data.tags.length > 0) {
+                await tx.recipeTag.createMany({
+                    data: data.tags.map((tag) => ({
+                        recipeId: recipe.id,
+                        tagId: tag.id
+                    }))
+                });
+            }
+
+            log.trace('Recipe successfully created', {
+                recipeId: recipe.id
+            });
+
+            return recipe;
+        });
 
         //?—————————————————————————————————————————————————————————————————————————————————————?//
         //?                         WHY A CREATE DROPS ITS OWN IDENTITY                         ?//
@@ -709,7 +652,7 @@ class RecipeModel {
             ...(createdNewIngredient ? [CACHE_TAGS.ingredient.all()] : [])
         ]);
 
-        return createdRecipe;
+        return identity;
     }
 
     /**
@@ -731,7 +674,7 @@ class RecipeModel {
             }[];
             tags?: { id: number }[];
         }
-    ): Promise<Recipe> {
+    ): Promise<void> {
         log.trace('Updating recipe by id', { id });
 
         // Extract relation data so we can treat them separately.
@@ -739,24 +682,14 @@ class RecipeModel {
         const { instructions, ingredients, tags, ...recipeData } =
             data as typeof data & Record<string, unknown>;
 
-        const originalRecipe = await prisma.recipe.findUnique({
-            where: { id }
-        });
-
-        if (!originalRecipe) {
-            log.warn('updateOneById – recipe not found', { id });
-            throw new NotFoundError(
-                'app.error.not-found',
-                ApplicationErrorCode.RECIPE_NOT_FOUND
-            );
-        }
-
         let createdNewIngredient = false;
 
-        const updatedRecipe = await prisma.$transaction(async (tx) => {
-            if (Object.keys(recipeData).length > 0) {
-                await tx.recipe.update({ where: { id }, data: recipeData });
-            }
+        const identity = await prisma.$transaction(async (tx) => {
+            const recipe = await tx.recipe.update({
+                where: { id },
+                data: { ...recipeData, updatedAt: new Date() },
+                select: { displayId: true, authorId: true }
+            });
 
             if (instructions !== undefined) {
                 await tx.instruction.deleteMany({
@@ -781,45 +714,11 @@ class RecipeModel {
                     where: { recipeId: id }
                 });
 
-                // Calculate orders
-                const categoryOrders =
-                    this.calculateCategoryOrders(ingredients);
-                const ingredientOrders =
-                    this.calculateIngredientOrders(ingredients);
-
-                for (let i = 0; i < ingredients.length; i++) {
-                    const ingredientData = ingredients[i];
-
-                    const categoryOrder = categoryOrders[i];
-                    const ingredientOrder = ingredientOrders[i];
-
-                    if (!ingredientData || ingredientOrder === undefined) {
-                        continue;
-                    }
-
-                    let ingredient = await tx.ingredient.findUnique({
-                        where: { name: ingredientData.name }
-                    });
-
-                    if (!ingredient) {
-                        ingredient = await tx.ingredient.create({
-                            data: { name: ingredientData.name }
-                        });
-
-                        createdNewIngredient = true;
-                    }
-
-                    await tx.recipeIngredient.create({
-                        data: {
-                            recipeId: id,
-                            ingredientId: ingredient.id,
-                            quantity: ingredientData.quantity,
-                            category: ingredientData.category || null,
-                            categoryOrder,
-                            ingredientOrder
-                        }
-                    });
-                }
+                createdNewIngredient = await this.linkIngredients(
+                    tx,
+                    id,
+                    ingredients
+                );
             }
 
             if (tags !== undefined) {
@@ -835,27 +734,16 @@ class RecipeModel {
                 }
             }
 
-            return (await tx.recipe.findUnique({
-                where: { id },
-                include: {
-                    ingredients: {
-                        include: { ingredient: true },
-                        orderBy: { ingredientOrder: 'asc' }
-                    },
-                    instructions: true
-                }
-            })) as Recipe;
+            return recipe;
         });
 
         await invalidateTags([
             CACHE_TAGS.recipe.entity(id),
-            CACHE_TAGS.recipe.byDisplayId(originalRecipe.displayId),
-            CACHE_TAGS.recipe.ownedBy(originalRecipe.authorId),
+            CACHE_TAGS.recipe.byDisplayId(identity.displayId),
+            CACHE_TAGS.recipe.ownedBy(identity.authorId),
             CACHE_TAGS.cookbook.containsRecipe(id),
             ...(createdNewIngredient ? [CACHE_TAGS.ingredient.all()] : [])
         ]);
-
-        return updatedRecipe;
     }
 
     /**
@@ -883,18 +771,11 @@ class RecipeModel {
     async deleteOneById(id: number): Promise<void> {
         log.trace('Deleting recipe by id', { id });
 
-        // Capture the identity needed for targeted invalidation before the row
-        // is gone: the two single-recipe lookups plus the author's collections.
-        // Global lists are C1 (60s ttl) and left to expire — a deleted recipe
-        // can only linger there briefly, and its detail page is cleared here.
-        const identity = await prisma.recipe.findUnique({
-            where: { id },
-            select: { displayId: true, authorId: true }
-        });
-
         // Use a transaction to ensure that all dependent records are removed
         // before the actual recipe is deleted, foreign key constraints will fail otherwise.
-        await prisma.$transaction(async (tx) => {
+        const identity = await prisma.$transaction(async (tx) => {
+            await tx.$queryRawTyped(lockRecipeForUpdate(id));
+
             // Appeals reference recipeFlag with ON DELETE RESTRICT, so they
             // must be cleared before the flag rows themselves can be removed.
             await tx.recipeFlagAppeal.deleteMany({
@@ -913,18 +794,17 @@ class RecipeModel {
                 tx.recipeFlag.deleteMany({ where: { recipeId: id } })
             ]);
 
-            await tx.recipe.delete({ where: { id } });
+            return tx.recipe.delete({
+                where: { id },
+                select: { displayId: true, authorId: true }
+            });
         });
 
         await invalidateTags([
             CACHE_TAGS.recipe.entity(id),
             CACHE_TAGS.cookbook.containsRecipe(id),
-            ...(identity
-                ? [
-                      CACHE_TAGS.recipe.byDisplayId(identity.displayId),
-                      CACHE_TAGS.recipe.ownedBy(identity.authorId)
-                  ]
-                : [])
+            CACHE_TAGS.recipe.byDisplayId(identity.displayId),
+            CACHE_TAGS.recipe.ownedBy(identity.authorId)
         ]);
     }
 
@@ -950,6 +830,80 @@ class RecipeModel {
             createdAt: new Date(recipe.createdAt),
             updatedAt: new Date(recipe.updatedAt)
         };
+    }
+
+    /**
+     * Links the given ingredients to a recipe, creating any ingredient names that do not
+     * exist yet.
+     *
+     * @returns Whether any new ingredient rows were created.
+     */
+    private async linkIngredients(
+        tx: TransactionClient,
+        recipeId: number,
+        ingredients: {
+            name: string;
+            quantity: string | null;
+            category?: string | null;
+        }[]
+    ): Promise<boolean> {
+        if (ingredients.length === 0) {
+            return false;
+        }
+
+        const names = [...new Set(ingredients.map((i) => i.name))];
+
+        const existing = await tx.ingredient.findMany({
+            where: { name: { in: names } },
+            select: { id: true, name: true }
+        });
+
+        const idByName = new Map(existing.map((i) => [i.name, i.id]));
+        const missingNames = names.filter((name) => !idByName.has(name));
+
+        let createdNewIngredient = false;
+
+        if (missingNames.length > 0) {
+            const { count } = await tx.ingredient.createMany({
+                data: missingNames.map((name) => ({ name })),
+                skipDuplicates: true
+            });
+
+            createdNewIngredient = count > 0;
+
+            const created = await tx.ingredient.findMany({
+                where: { name: { in: missingNames } },
+                select: { id: true, name: true }
+            });
+
+            created.forEach((i) => idByName.set(i.name, i.id));
+        }
+
+        const categoryOrders = this.calculateCategoryOrders(ingredients);
+        const ingredientOrders = this.calculateIngredientOrders(ingredients);
+
+        await tx.recipeIngredient.createMany({
+            data: ingredients.map((ingredient, i) => {
+                const ingredientId = idByName.get(ingredient.name);
+
+                if (ingredientId === undefined) {
+                    throw new InfrastructureError(
+                        InfrastructureErrorCode.DB_TRANSACTION_FAILED
+                    );
+                }
+
+                return {
+                    recipeId,
+                    ingredientId,
+                    quantity: ingredient.quantity,
+                    category: ingredient.category || null,
+                    categoryOrder: categoryOrders[i] ?? null,
+                    ingredientOrder: ingredientOrders[i]!
+                };
+            })
+        });
+
+        return createdNewIngredient;
     }
 
     /**

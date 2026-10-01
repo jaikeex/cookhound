@@ -1,6 +1,9 @@
-import type { Prisma, Rating } from '@/server/db/generated/prisma/client';
+import { CACHE_TAGS, invalidateTags } from '@/server/db/model/model-cache';
+import { NotFoundError } from '@/server/error';
+import { ApplicationErrorCode } from '@/common/constants/error-codes';
 import { prisma } from '@/server/integrations';
 import { Logger } from '@/server/logger';
+import { lockRecipeForUpdate } from '@/server/db/generated/prisma/sql';
 
 //|=============================================================================================|//
 
@@ -24,41 +27,6 @@ class RatingModel {
     //?—————————————————————————————————————————————————————————————————————————————————————————?//
 
     /**
-     * Get a rating by user id and recipe id
-     * Query class -> C3
-     */
-    async getOneByUserIdAndRecipeId(
-        userId: number,
-        recipeId: number
-    ): Promise<Rating | null> {
-        log.trace('Getting rating for user and recipe', {
-            userId,
-            recipeId
-        });
-
-        return prisma.rating.findUnique({
-            where: {
-                unique_recipe_user: {
-                    recipeId: recipeId,
-                    userId: userId
-                }
-            }
-        });
-    }
-
-    /**
-     * Get all ratings for a recipe
-     * Query class -> C3
-     */
-    async getAllByRecipeId(recipeId: number): Promise<Rating[]> {
-        log.trace('Getting all ratings for recipe', { recipeId });
-
-        return prisma.rating.findMany({
-            where: { recipeId }
-        });
-    }
-
-    /**
      * Count all ratings in existence.
      * Query class -> C3
      */
@@ -73,61 +41,67 @@ class RatingModel {
     //~=========================================================================================~//
 
     /**
-     * Create a new rating
-     * Write class -> W3
-     */
-    async createOne(
-        userId: number,
-        recipeId: number,
-        data: Omit<Prisma.RatingCreateInput, 'user' | 'recipe'>
-    ): Promise<Rating> {
-        log.trace('Creating rating', {
-            userId,
-            recipeId,
-            rating: data.rating
-        });
-
-        const rating = await prisma.rating.create({
-            data: {
-                ...data,
-                user: {
-                    connect: {
-                        id: userId
-                    }
-                },
-                recipe: {
-                    connect: {
-                        id: recipeId
-                    }
-                }
-            }
-        });
-
-        return rating;
-    }
-
-    /**
-     * Update a rating
+     * Creates or replaces the user's rating of a recipe and recalculates the
+     * recipe's average rating and rating count.
      * Write class -> W1
      */
-    async updateOne(
+    async upsertOne(
         userId: number,
         recipeId: number,
-        data: Omit<Prisma.RatingUpdateInput, 'user' | 'recipe'>
-    ): Promise<Rating> {
-        log.trace('Updating rating', { userId, recipeId, rating: data.rating });
+        rating: number
+    ): Promise<{ rating: number | null; timesRated: number }> {
+        log.trace('Upserting rating', { userId, recipeId, rating });
 
-        const rating = await prisma.rating.update({
-            where: {
-                unique_recipe_user: {
-                    recipeId: recipeId,
-                    userId: userId
+        const recipe = await prisma.$transaction(async (tx) => {
+            const locked = await tx.$queryRawTyped(
+                lockRecipeForUpdate(recipeId)
+            );
+
+            if (locked.length === 0) {
+                throw new NotFoundError(
+                    'app.error.not-found',
+                    ApplicationErrorCode.RECIPE_NOT_FOUND
+                );
+            }
+
+            await tx.rating.upsert({
+                where: { unique_recipe_user: { recipeId, userId } },
+                create: { recipeId, userId, rating },
+                update: { rating }
+            });
+
+            const aggregate = await tx.rating.aggregate({
+                where: { recipeId },
+                _avg: { rating: true },
+                _count: { _all: true }
+            });
+
+            return tx.recipe.update({
+                where: { id: recipeId },
+                data: {
+                    rating: aggregate._avg.rating,
+                    timesRated: aggregate._count._all
+                },
+                select: {
+                    displayId: true,
+                    authorId: true,
+                    rating: true,
+                    timesRated: true
                 }
-            },
-            data
+            });
         });
 
-        return rating;
+        await invalidateTags([
+            CACHE_TAGS.recipe.entity(recipeId),
+            CACHE_TAGS.recipe.byDisplayId(recipe.displayId),
+            CACHE_TAGS.recipe.ownedBy(recipe.authorId),
+            CACHE_TAGS.cookbook.containsRecipe(recipeId)
+        ]);
+
+        return {
+            rating: recipe.rating === null ? null : Number(recipe.rating),
+            timesRated: recipe.timesRated
+        };
     }
 
     //~=========================================================================================~//
