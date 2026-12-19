@@ -24,7 +24,14 @@ services:
             TYPESENSE_DATA_DIR: /data
             TYPESENSE_ENABLE_CORS: true
         healthcheck:
-            test: ['CMD', 'curl', '-f', 'http://localhost:8108/health']
+            # The image ships without curl/wget; probe /health via bash's /dev/tcp
+            test:
+                [
+                    'CMD',
+                    'bash',
+                    '-c',
+                    'exec 3<>/dev/tcp/localhost/8108 && printf "GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && grep -q "\"ok\":true" <&3'
+                ]
             interval: 10s
             timeout: 5s
             retries: 5
@@ -33,15 +40,19 @@ services:
     database:
         image: postgres:17
         volumes:
-            - db-data:/var/lib/postgres
+            - db-data:/var/lib/postgresql/data
         environment:
             POSTGRES_USER: ${DB_USERNAME}
-            POSTGRES_DATABASE: ${DB_NAME}
+            POSTGRES_DB: ${DB_NAME}
             POSTGRES_PASSWORD: ${DB_PASSWORD}
         ports:
             - '5432:5432'
         healthcheck:
-            test: ['CMD', 'postgres', 'ping', '-h', 'localhost']
+            test:
+                [
+                    'CMD-SHELL',
+                    'pg_isready -h localhost -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"'
+                ]
             interval: 10s
             timeout: 5s
             retries: 5
