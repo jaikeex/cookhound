@@ -246,7 +246,7 @@ class RecipeService {
     /**
      * Creates a new recipe authored by the authenticated user.
      * After persistence, triggers an asynchronous content evaluation and
-     * indexes the recipe in Typesense.
+     * queues the recipe's search index sync.
      *
      * @param payload - Recipe data: title, ingredients, instructions, tags, etc.
      * @returns The fully hydrated recipe DTO.
@@ -311,21 +311,7 @@ class RecipeService {
 
         notificationService.notifyNewRecipe(recipeDTO.title);
 
-        // Index the recipe.
-        try {
-            await recipeSearchIndex.upsert(recipeDTO);
-        } catch (error: unknown) {
-            // This is an error that needs to be raised and adressed, Failing to keep the search
-            // index up to date could lead to shitty user experience.
-            // Do NOT throw however – the user should still get a response even if search indexing fails.
-            log.errorWithStack(
-                'createRecipe - failed to index recipe in Typesense',
-                error,
-                {
-                    recipeId: recipe.id
-                }
-            );
-        }
+        await this.queueSearchIndexSync(recipeDTO.id);
 
         return recipeDTO;
     }
@@ -337,7 +323,8 @@ class RecipeService {
     /**
      * Partially updates a recipe's fields. Only the author or an admin
      * may perform the update. After persistence, triggers a content
-     * re-evaluation and revalidates the recipe's route cache.
+     * re-evaluation, queues the recipe's search index sync and revalidates
+     * the recipe's route cache.
      *
      * @param recipeId - Database ID of the recipe to update.
      * @param payload - Fields to update (only provided keys are changed).
@@ -391,6 +378,8 @@ class RecipeService {
         // The recipe was successfully updated, and needs to be evaluated again.
         openaiApiService.evaluateRecipeContent(recipeDTO);
 
+        await this.queueSearchIndexSync(recipeId);
+
         const pathsToRevalidate = new Set([
             ROUTES.recipe.detail(recipeDTO.displayId, recipeDTO.title)
         ]);
@@ -426,7 +415,7 @@ class RecipeService {
     /**
      * Permanently deletes a recipe. Only the author or an admin may delete.
      * Removes the recipe from the database, revalidates the route cache,
-     * and removes it from the Typesense search index.
+     * and queues its removal from the search index.
      *
      * @param recipeId - Database ID of the recipe to delete.
      * @throws {AuthErrorUnauthorized} If the caller is not authenticated.
@@ -469,14 +458,7 @@ class RecipeService {
             });
         }
 
-        try {
-            await recipeSearchIndex.deleteOne(recipeId);
-        } catch (error: unknown) {
-            log.warn('deleteRecipe - failed to delete recipe in Typesense', {
-                error,
-                recipeId
-            });
-        }
+        await this.queueSearchIndexSync(recipeId);
     }
 
     //~-----------------------------------------------------------------------------------------~//
@@ -527,7 +509,7 @@ class RecipeService {
     /**
      * Submits or updates a rating for a recipe by the authenticated user.
      * Recalculates the recipe's average rating, revalidates the route cache,
-     * and updates the Typesense search index.
+     * and queues the recipe's search index sync.
      *
      * @param recipeId - Database ID of the recipe to rate.
      * @param rating - Rating value (0–5 inclusive).
@@ -569,19 +551,30 @@ class RecipeService {
             });
         }
 
+        await this.queueSearchIndexSync(recipeId);
+    }
+
+    //~-----------------------------------------------------------------------------------------~//
+    //$                                    SEARCH INDEX SYNC                                    $//
+    //~-----------------------------------------------------------------------------------------~//
+
+    /**
+     * Enqueues a job that syncs the recipe's search index document with the db.
+     * Failures are not propagated: the write already succeeded, and the nightly
+     * full reindex repairs a missed sync.
+     *
+     * @param recipeId - Database ID of the created, changed or deleted recipe.
+     */
+    private async queueSearchIndexSync(recipeId: number): Promise<void> {
         try {
-            // Only the aggregates changed, so the recipe read above is current otherwise.
-            await recipeSearchIndex.upsert({ ...recipe, ...aggregates });
+            await queueManager.addJob(JOB_NAMES.SYNC_RECIPE_INDEX, {
+                recipeId
+            });
         } catch (error: unknown) {
-            // This is an error that needs to be raised and adressed, Failing to keep the search
-            // index up to date could lead to shitty user experience.
-            // Do NOT throw however – the user should still get a response even if search indexing fails.
             log.errorWithStack(
-                'rateRecipe - failed to update Typesense index',
+                'queueSearchIndexSync - failed to queue index sync',
                 error,
-                {
-                    recipeId
-                }
+                { recipeId }
             );
         }
     }

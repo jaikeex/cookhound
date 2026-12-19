@@ -77,8 +77,10 @@ class TypesenseClient {
                     }
                 ],
                 apiKey: ENV_CONFIG_PRIVATE.TYPESENSE_API_KEY,
-                connectionTimeoutSeconds: 5,
-                numRetries: 3
+                // Searches sit on the request path, so a dead node must fail fast (~4s worst case)
+                // and fall back to the db. Index writes run in jobs that have their own retries.
+                connectionTimeoutSeconds: 2,
+                numRetries: 1
             });
 
             log.info('Typesense client initialised', {

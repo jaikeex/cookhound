@@ -1,5 +1,8 @@
 import { QUEUE_NAME as EMAILS_QUEUE_NAME } from './emails/constants';
-import { QUEUE_NAME as SEARCH_QUEUE_NAME } from './search/constants';
+import {
+    QUEUE_NAME as SEARCH_QUEUE_NAME,
+    SYNC_QUEUE_NAME as SEARCH_SYNC_QUEUE_NAME
+} from './search/constants';
 import {
     EVALUATION_QUEUE_NAME,
     QUEUE_NAME as RECIPES_QUEUE_NAME
@@ -49,6 +52,7 @@ export const JOB_NAMES = Object.freeze({
     //|-------------------------------------------------------------------------------------|//
 
     REINDEX_RECIPES: 'reindex-recipes',
+    SYNC_RECIPE_INDEX: 'sync-recipe-index',
 
     //|-------------------------------------------------------------------------------------|//
     //?                                      RECIPES                                        ?//
@@ -73,6 +77,7 @@ export const JOB_NAMES = Object.freeze({
 export const QUEUE_NAMES = Object.freeze({
     EMAILS: EMAILS_QUEUE_NAME,
     SEARCH: SEARCH_QUEUE_NAME,
+    SEARCH_SYNC: SEARCH_SYNC_QUEUE_NAME,
     RECIPES: RECIPES_QUEUE_NAME,
     RECIPE_EVALUATION: EVALUATION_QUEUE_NAME,
     ACCOUNTS: ACCOUNTS_QUEUE_NAME,

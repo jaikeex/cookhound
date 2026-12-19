@@ -53,6 +53,7 @@ export * from './emails/SendAdminReportNotificationJob';
 //|-----------------------------------------------------------------------------------------|//
 
 export * from './search/ReindexRecipesJob';
+export * from './search/SyncRecipeIndexJob';
 
 //|-----------------------------------------------------------------------------------------|//
 //?                                        RECIPES                                          ?//

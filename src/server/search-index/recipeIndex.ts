@@ -12,6 +12,12 @@ const log = Logger.getInstance('recipe-index');
 
 const COLLECTION_NAME = 'recipes';
 
+/**
+ * After a failed search, searches go straight to the db fallback for this long,
+ * so a dead Typesense costs one timeout per process per cooldown, not one per request.
+ */
+const SEARCH_FAILURE_COOLDOWN_MS = 30_000;
+
 //?—————————————————————————————————————————————————————————————————————————————————————————————?//
 //?                                DECLARED TYPESENSE SCHEMA                                    ?//
 ///
@@ -80,6 +86,8 @@ class RecipeSearchIndex {
     private client: Client;
     private collectionReady: boolean = false;
     private readyPromise: Promise<void> | null = null;
+    /** Searches skip Typesense (and fall back to the db) until this timestamp. */
+    private searchUnavailableUntil: number = 0;
 
     private constructor() {
         this.client = typesenseClient.getClient();
@@ -115,6 +123,8 @@ class RecipeSearchIndex {
     ): Promise<T> {
         const startTime = Date.now();
 
+        // Only redis failures are caught here. A failing queryFn must propagate
+        // as is, running it again would just double the wait on a dead Typesense.
         try {
             const cachedResult = await redisClient.get<T>(cacheKey);
 
@@ -130,26 +140,28 @@ class RecipeSearchIndex {
             }
 
             log.trace('Cache miss for search query', { cacheKey });
-
-            const result = await queryFn();
-
-            await redisClient.set(cacheKey, result, ttlInSeconds);
-
-            const fetchTime = Date.now() - startTime;
-
-            log.trace('Search query executed and cached', {
-                cacheKey,
-                fetchTime: `${fetchTime}ms`
-            });
-
-            return result;
         } catch (error: unknown) {
-            log.error('Cache operation failed for search query', error, {
+            log.error('Cache read failed for search query', error, {
                 cacheKey
             });
-
-            return await queryFn();
         }
+
+        const result = await queryFn();
+
+        try {
+            await redisClient.set(cacheKey, result, ttlInSeconds);
+        } catch (error: unknown) {
+            log.error('Cache write failed for search query', error, {
+                cacheKey
+            });
+        }
+
+        log.trace('Search query executed', {
+            cacheKey,
+            fetchTime: `${Date.now() - startTime}ms`
+        });
+
+        return result;
     }
 
     //~-----------------------------------------------------------------------------------------~//
@@ -345,7 +357,9 @@ class RecipeSearchIndex {
             log.error('Failed to upsert recipe document in Typesense', error, {
                 id: recipe.id
             });
-            // This should not break the app, so we just log and continue.
+            throw new InfrastructureError(
+                InfrastructureErrorCode.TYPESENSE_INDEX_UPDATE_FAILED
+            );
         }
     }
 
@@ -392,6 +406,15 @@ class RecipeSearchIndex {
         const cacheKey = this.generateSearchCacheKey(query, limit, offset);
 
         return await this.cacheSearchQuery(cacheKey, async () => {
+            if (Date.now() < this.searchUnavailableUntil) {
+                log.trace('Typesense search skipped, recently failed', {
+                    query
+                });
+                throw new InfrastructureError(
+                    InfrastructureErrorCode.TYPESENSE_UNAVAILABLE
+                );
+            }
+
             try {
                 await this.ensureCollectionReady();
 
@@ -430,6 +453,9 @@ class RecipeSearchIndex {
 
                 return hits;
             } catch (error: unknown) {
+                this.searchUnavailableUntil =
+                    Date.now() + SEARCH_FAILURE_COOLDOWN_MS;
+
                 log.error('Typesense search failed', error, {
                     query
                 });
@@ -455,6 +481,17 @@ class RecipeSearchIndex {
                 .documents(recipeId.toString())
                 .delete();
         } catch (error: unknown) {
+            // A document that is not in the index is already in the desired state.
+            if (
+                error &&
+                typeof error === 'object' &&
+                'httpStatus' in error &&
+                error.httpStatus === 404
+            ) {
+                log.trace('Recipe document was not indexed', { id: recipeId });
+                return;
+            }
+
             log.error('Failed to delete recipe document in Typesense', error, {
                 id: recipeId
             });
