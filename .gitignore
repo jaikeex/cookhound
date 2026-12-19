@@ -64,3 +64,6 @@ src/server/integrations/google/gsa/accounts
 
 # Prisma generated client
 src/server/db/generated/
+
+# Agent skills issue tracker
+.scratch/
