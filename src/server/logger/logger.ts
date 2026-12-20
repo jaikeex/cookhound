@@ -7,7 +7,7 @@ import { GoogleCloudLoggingTransport } from './transports';
 import { ENV_CONFIG_PRIVATE, ENV_CONFIG_PUBLIC } from '@/common/constants';
 import { LOG_LEVELS, type LogLevel } from './types';
 import { getLoggerContext } from '@/server/logger/context-reader';
-import { safeStringify } from '@/server/logger/redact';
+import { describeError, safeStringify } from '@/server/logger/redact';
 import { ServerError } from '@/server/error';
 import { ApplicationErrorCode } from '@/common/constants/error-codes';
 
@@ -215,10 +215,11 @@ export class Logger {
         ...additional: unknown[]
     ): void {
         const errorInformation = {
-            message:
-                error && error instanceof Error ? error.message : 'unknown',
+            ...(error instanceof Error
+                ? describeError(error)
+                : { message: 'unknown' }),
             errorCode:
-                error && error instanceof ServerError
+                error instanceof ServerError
                     ? error.code
                     : ApplicationErrorCode.DEFAULT
         };

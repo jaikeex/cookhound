@@ -80,7 +80,43 @@ export function redactSensitiveReplacer(key: string, value: unknown): unknown {
         return REDACTED;
     }
 
+    if (value instanceof Error) {
+        return describeError(value);
+    }
+
     return value;
+}
+
+const MAX_ERROR_DEPTH = 5;
+
+// Error fields are non-enumerable, so JSON.stringify renders a bare Error as {}.
+export function describeError(
+    error: Error,
+    depth = 0
+): Record<string, unknown> {
+    const { code } = error as Error & { code?: unknown };
+
+    const describeNested = (value: unknown): unknown => {
+        if (!(value instanceof Error)) {
+            return value;
+        }
+
+        return depth < MAX_ERROR_DEPTH
+            ? describeError(value, depth + 1)
+            : '[Max error depth]';
+    };
+
+    return {
+        name: error.name,
+        message: error.message,
+        ...(code !== undefined && { systemCode: code }),
+        ...(error.cause !== undefined && {
+            cause: describeNested(error.cause)
+        }),
+        ...(error instanceof AggregateError && {
+            errors: error.errors.map(describeNested)
+        })
+    };
 }
 
 /**

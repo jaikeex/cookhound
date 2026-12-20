@@ -3,10 +3,16 @@ import { ENV_CONFIG_PRIVATE } from '@/common/constants';
 import { InfrastructureErrorCode } from '@/common/constants/error-codes';
 
 class RedisClient {
+    // How long a command waits for the connection to become ready before it
+    // fails. Short on purpose: callers fall back when Redis is unavailable,
+    // so a long wait only slows every request down.
+    private static readonly READY_TIMEOUT_MS = 1000;
+    private static readonly MAX_RETRY_DELAY_MS = 500;
+
     private client: IORedis;
-    private isConnected: boolean = false;
-    private isConnecting: boolean = false;
-    private connectionPromise: Promise<void> | null = null;
+    private readyPromise: Promise<void> | null = null;
+    private lastError: unknown = undefined;
+    private closed = false;
 
     constructor() {
         const redisHost = ENV_CONFIG_PRIVATE.REDIS_HOST;
@@ -18,45 +24,39 @@ class RedisClient {
             password: ENV_CONFIG_PRIVATE.REDIS_PASSWORD || undefined,
             maxRetriesPerRequest: null,
             enableReadyCheck: true,
-            lazyConnect: true
+            lazyConnect: true,
+            retryStrategy: (times) =>
+                Math.min(times * 50, RedisClient.MAX_RETRY_DELAY_MS)
         });
 
-        this.client.on('error', () => {
-            this.isConnected = false;
-            this.isConnecting = false;
+        // Without a listener, ioredis error events crash the process.
+        this.client.on('error', (error: unknown) => {
+            this.lastError = error;
         });
 
-        this.client.on('connect', () => {
-            this.isConnected = true;
-            this.isConnecting = false;
-        });
-
-        this.client.on('close', () => {
-            this.isConnected = false;
-            this.isConnecting = false;
+        this.client.on('ready', () => {
+            this.lastError = undefined;
         });
     }
 
+    /**
+     * Resolve once the connection is ready, starting it only from wait or
+     * end. Otherwise ioredis is already connecting on its own, and a
+     * second connect() rejects, so this just waits.
+     */
     async connect(): Promise<IORedis> {
-        if (this.isConnected) {
+        if (this.client.status === 'ready') {
             return this.client;
         }
 
-        if (this.isConnecting && this.connectionPromise) {
-            await this.connectionPromise;
-            return this.client;
-        }
-
-        this.isConnecting = true;
-        this.connectionPromise = this.client.connect();
+        this.readyPromise ??= this.waitUntilReady().finally(() => {
+            this.readyPromise = null;
+        });
 
         try {
-            await this.connectionPromise;
+            await this.readyPromise;
             return this.client;
         } catch (error: unknown) {
-            this.isConnecting = false;
-            this.connectionPromise = null;
-
             /**
              * Do not throw any ServerError here. Redis connection failing is a
              * critical problem and must be addressed asap, using regular Error
@@ -66,6 +66,51 @@ class RedisClient {
                 cause: error
             });
         }
+    }
+
+    private waitUntilReady(): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+                clearTimeout(timer);
+                this.client.off('ready', onReady);
+                this.client.off('end', onEnd);
+            };
+
+            const fail = (reason: string) => {
+                cleanup();
+                reject(new Error(reason, { cause: this.lastError }));
+            };
+
+            const onReady = () => {
+                cleanup();
+                resolve();
+            };
+
+            const onEnd = () => fail('Redis connection ended');
+
+            const timer = setTimeout(
+                () =>
+                    fail(
+                        `Redis not ready within ${RedisClient.READY_TIMEOUT_MS}ms (status: ${this.client.status})`
+                    ),
+                RedisClient.READY_TIMEOUT_MS
+            );
+
+            if (this.closed) {
+                fail('Redis client was closed');
+                return;
+            }
+
+            this.client.once('ready', onReady);
+            this.client.once('end', onEnd);
+
+            const { status } = this.client;
+
+            if (status === 'wait' || status === 'end') {
+                // The listeners and timer report the outcome.
+                this.client.connect().catch(() => {});
+            }
+        });
     }
 
     async get<T>(key: string): Promise<T | null> {
@@ -292,6 +337,8 @@ class RedisClient {
      * Gracefully close the Redis connection.
      */
     async close(): Promise<void> {
+        this.closed = true;
+
         if (this.client) {
             await this.client.quit();
         }
