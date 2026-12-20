@@ -1,10 +1,8 @@
+// skipLibCheck skips this file: an unresolved name here silently becomes `any`.
+// Keep types that need imports in a regular .ts module.
 declare global {
     type AnyObject<T = unknown> = Record<string, T>;
     type AnyFunction = (...args: any[]) => any;
-
-    type MiddlewareStepFunction = (
-        request: NextRequest
-    ) => Promise<void | NextResponse<unknown>>;
 
     type ErrorResponse = {
         title: string;

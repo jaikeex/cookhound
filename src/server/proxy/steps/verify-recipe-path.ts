@@ -4,6 +4,7 @@ import {
     LEGACY_DISPLAY_ID_REGEX,
     RECIPE_DISPLAY_ID_REGEX
 } from '@/common/constants/recipe';
+import type { ProxyStep } from '@/server/proxy/types';
 
 //~=============================================================================================~//
 //$                                       HELPER FUNCTIONS                                      $//
@@ -47,24 +48,23 @@ function rejectAsNotFound(request: NextRequest): never {
  * @throws MiddlewareError (404 rewrite) if the recipe path is malformed.
  * @returns null if the path is not a recipe path or is fine.
  */
-export const verifyRecipePathFormat: MiddlewareStepFunction = async (
-    request
-) => {
+export const verifyRecipePathFormat: ProxyStep = async (request) => {
     const segments = request.nextUrl.pathname.split('/').filter(Boolean);
+    const [root, param] = segments;
 
-    if (segments[0] !== RECIPE_SEGMENT) {
+    if (root !== RECIPE_SEGMENT) {
         return null;
     }
 
     // bare /recept matches no route, next answers with a "native" 404.
-    if (segments.length === 1) {
+    if (param === undefined) {
         return null;
     }
 
     // the proxy sees the raw path before routing, so the static sibling
     // /recept/create must be allowed explicitly; /recept/create/<anything>
     // would land in [displayId]='create' and must 404 instead.
-    if (segments[1] === 'create') {
+    if (param === 'create') {
         return segments.length === 2 ? null : rejectAsNotFound(request);
     }
 
@@ -72,7 +72,7 @@ export const verifyRecipePathFormat: MiddlewareStepFunction = async (
     let displayId: string;
 
     try {
-        displayId = decodeURIComponent(segments[1]);
+        displayId = decodeURIComponent(param);
     } catch {
         rejectAsNotFound(request);
     }

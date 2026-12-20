@@ -11,6 +11,7 @@ import {
     redirectToRestrictedWithLogin,
     redirectToRoot
 } from '@/server/proxy/redirects';
+import type { ProxyStep } from '@/server/proxy/types';
 
 //~=============================================================================================~//
 //$                                       HELPER FUNCTIONS                                      $//
@@ -63,7 +64,7 @@ function assertValidRouteConfig(
  * @throws MiddlewareError (redirect) if any of the access checks fail.
  * @returns null if the checks pass.
  */
-export const verifyRouteAccess: MiddlewareStepFunction = async (request) => {
+export const verifyRouteAccess: ProxyStep = async (request) => {
     const { pathname } = request.nextUrl;
 
     /**
