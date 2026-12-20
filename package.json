@@ -5,7 +5,8 @@
     "private": true,
     "sideEffects": [
         "**/*.css",
-        "**/app/api/**/route.ts"
+        "**/app/api/**/route.ts",
+        "**/server/queues/jobs/**/*.ts"
     ],
     "workspaces": [
         "libs/*"
