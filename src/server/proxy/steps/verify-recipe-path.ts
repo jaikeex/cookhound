@@ -33,13 +33,10 @@ function rejectAsNotFound(request: NextRequest): never {
 /**
  * Rejects wrong /recept/<param> paths with a real 404 before any rendering starts.
  *
- * The problem this solves is this:
- * The recipe detail route has a loading.tsx, which makes it a streamed route.
- * Next flushes the shell and loading skeleton with a 200 status before the page component
- * even gets a chance to run. By the time a notFound() is called, the ok status is already
- * returned, and the client gets the not-found boundary rendered inside a 200 response.
- * Middleware is pretty much the only place in this architecture where the status can
- * still be decided, which is why this step fn exists.
+ * The recipe route is ISR with dynamicParams, so without this step every bullshit
+ * param would be rendered and cached as its own ISR entry before 404ing.
+ * Rejecting malformed paths here skips both the render and the cache entry.
+ * Well-formed ids that don't exist still reach the page, whose notFound() yields a real 404.
  *
  *!This is a middleware function. It should not be called from any other context.
  *
