@@ -1,7 +1,14 @@
+x-logging: &default-logging
+    driver: json-file
+    options:
+        max-size: '10m'
+        max-file: '3'
+
 services:
     web:
         image: ghcr.io/jaikeex/cookhound:latest
         restart: always
+        logging: *default-logging
         ports:
             - '127.0.0.1:3000:3000'
         env_file: .env
@@ -31,6 +38,7 @@ services:
         image: ghcr.io/jaikeex/cookhound:latest
         command: ['tsx', 'src/server/queues/runtime/worker.ts']
         restart: always
+        logging: *default-logging
         env_file: .env
         environment:
             - NODE_ENV=production
@@ -57,6 +65,7 @@ services:
     docker-events-watcher:
         image: node:22-alpine
         restart: always
+        logging: *default-logging
         init: true
         entrypoint: ['node', '/watcher/docker-events-watcher.mjs']
         environment:
@@ -71,6 +80,7 @@ services:
     redis:
         image: redis:7-alpine
         restart: always
+        logging: *default-logging
         volumes:
             - redis-data:/data
         environment:
@@ -96,6 +106,7 @@ services:
         environment:
             - TYPESENSE_DATA_DIR=/data
         restart: always
+        logging: *default-logging
         volumes:
             - typesense-data:/data
         ports:
