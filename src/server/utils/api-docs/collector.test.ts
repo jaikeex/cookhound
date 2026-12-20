@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { UNDOCUMENTED_ROUTES } from './collector';
+import { UNDOCUMENTED_ROUTES } from '@/server/utils/api-docs/undocumented';
 
 const API_DIR = path.resolve(import.meta.dirname, '../../../app/api');
 const COLLECTOR_PATH = path.resolve(import.meta.dirname, 'collector.ts');

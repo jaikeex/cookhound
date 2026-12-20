@@ -40,8 +40,7 @@ import type {
 ///
 //?—————————————————————————————————————————————————————————————————————————————————————————————?//
 
-// these are intentionally left out
-export const UNDOCUMENTED_ROUTES = new Set(['health']);
+// Routes intentionally left out are listed in ./undocumented.ts
 
 //|---------------------------------------------------------------------------------|//
 //?                                      AUTH                                       ?//
