@@ -299,8 +299,6 @@ export class QueueManager {
 
         const schedulerId = getCronSchedulerId(name);
 
-        await this.removeLegacyRepeatableJobs(queue, name, schedulerId);
-
         const job = await queue.upsertJobScheduler(
             schedulerId,
             { pattern: cron, tz: timezone },
@@ -448,42 +446,6 @@ export class QueueManager {
     //~-----------------------------------------------------------------------------------------~//
     //$                                     PRIVATE METHODS                                     $//
     //~-----------------------------------------------------------------------------------------~//
-
-    //?—————————————————————————————————————————————————————————————————————————————————————————?//
-    //?                              BULLMQ V6 MIGRATION CLEANUP                                ?//
-    ///
-    //# Cron jobs used to be registered via queue.add(name, data, { repeat }), which stored
-    //# them as legacy repeatable jobs. BullMQ v6 cannot run those (the next iteration is never
-    //# scheduled) and removes the only APIs able to delete them. This drops them while still
-    //# on v5, so the Job Scheduler upserted next is the single source of each cron.
-    //#
-    //# Legacy entries share the repeat sorted set with Job Schedulers, so everything but our
-    //# own scheduler id is treated as legacy. Their keys are md5 hashes, and
-    //# removeRepeatableByKey also drops the already-queued next iteration.
-    ///
-    //?—————————————————————————————————————————————————————————————————————————————————————————?//
-
-    private async removeLegacyRepeatableJobs(
-        queue: Queue,
-        name: string,
-        schedulerId: string
-    ): Promise<void> {
-        const repeatable = await queue.getRepeatableJobs();
-
-        const legacy = repeatable.filter(
-            (r) => r.name === name && r.key !== schedulerId
-        );
-
-        for (const entry of legacy) {
-            const removed = await queue.removeRepeatableByKey(entry.key);
-
-            log.info('removeLegacyRepeatableJobs - legacy repeatable removed', {
-                jobName: name,
-                key: entry.key,
-                removed
-            });
-        }
-    }
 
     private getOrCreateQueue(
         name: string,
