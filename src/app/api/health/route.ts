@@ -9,6 +9,7 @@ import { NextResponse } from 'next/server';
  */
 export const dynamic = 'force-dynamic';
 
+// eslint-disable-next-line cookhound/require-make-handler -- no guards needed here
 export function GET() {
     return NextResponse.json({
         status: 'ok',
