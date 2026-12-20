@@ -86,7 +86,7 @@ export const PATCH = makeHandler(
 //?                                        DOCUMENTATION                                        ?//
 //|=============================================================================================|//
 
-registerRouteDocs('/api/admin/reports/{id}', {
+registerRouteDocs('/api/admin/reports/{reportId}', {
     category: 'Admin',
     subcategory: 'Moderation',
     GET: {

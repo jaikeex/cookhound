@@ -40,6 +40,9 @@ import type {
 ///
 //?—————————————————————————————————————————————————————————————————————————————————————————————?//
 
+// these are intentionally left out
+export const UNDOCUMENTED_ROUTES = new Set(['health']);
+
 //|---------------------------------------------------------------------------------|//
 //?                                      AUTH                                       ?//
 //|---------------------------------------------------------------------------------|//
@@ -76,6 +79,7 @@ import '@/app/api/recipes/route';
 import '@/app/api/recipes/[id]/route';
 import '@/app/api/recipes/[id]/ratings/route';
 import '@/app/api/recipes/[id]/visits/route';
+import '@/app/api/recipes/[id]/appeal/route';
 import '@/app/api/recipes/display/[displayId]/route';
 import '@/app/api/recipes/search/route';
 import '@/app/api/recipes/filter/route';
@@ -108,6 +112,8 @@ import '@/app/api/admin/users/[userId]/force-logout/route';
 import '@/app/api/admin/users/[userId]/force-password-reset/route';
 import '@/app/api/admin/users/[userId]/verify-email/route';
 import '@/app/api/admin/users/[userId]/cancel-deletion/route';
+import '@/app/api/admin/reports/route';
+import '@/app/api/admin/reports/[reportId]/route';
 
 //|---------------------------------------------------------------------------------|//
 //?                                      OTHER                                      ?//
@@ -118,6 +124,8 @@ import '@/app/api/file/avatar-img/route';
 import '@/app/api/file/recipe-img/route';
 import '@/app/api/ingredients/route';
 import '@/app/api/revalidate/route';
+import '@/app/api/reports/route';
+import '@/app/api/client-errors/route';
 
 //|---------------------------------------------------------------------------------|//
 //?                                      TEST                                       ?//
