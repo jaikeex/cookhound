@@ -96,19 +96,15 @@ ENV PATH="/app/node_modules/.bin:${PATH}"
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./public/_next/static
 COPY --from=builder /app/public ./public
-# Copy application source needed for worker & migrations
+# Copy application source needed for the worker (tsx runs it from source).
 COPY --from=builder /app/src ./src
 # Ensure tsconfig.json is present for tsx path alias resolution at runtime
 COPY --from=builder /app/tsconfig.json ./tsconfig.json
 COPY --from=builder /app/prisma ./prisma
-# Entrypoint wraps Prisma migrate and then execs CMD/args
-COPY docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
 
 EXPOSE 3000
 ENV PORT=3000
 
 ENV HOSTNAME=0.0.0.0
-ENTRYPOINT ["/entrypoint.sh"]
 # Default command runs the Next.js server; worker container overrides this
 CMD ["node","server.js"]
