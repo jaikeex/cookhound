@@ -89,9 +89,6 @@ export const CACHE_TAGS = {
         containsRecipe: (recipeId: number) =>
             `tag:cookbook:containsRecipe:${recipeId}`
     },
-    bookmark: {
-        ownedBy: (userId: number) => `tag:bookmark:user:${userId}`
-    },
     ingredient: {
         all: () => `tag:ingredient:all`
     },

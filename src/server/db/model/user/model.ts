@@ -111,34 +111,6 @@ class UserModel {
     }
 
     /**
-     * Cached user lookup by username
-     * Query class -> C2
-     */
-    async getOneByUsername(
-        username: string,
-        ttl?: number
-    ): Promise<User | null> {
-        const cacheKey = generateCacheKey('user', 'findUnique', {
-            where: { username }
-        });
-
-        log.trace('Getting user by username', { username });
-
-        const user = await cachePrismaQuery(
-            cacheKey,
-            async () => {
-                log.trace('Fetching user from db by username', { username });
-
-                return prisma.user.findUnique({ where: { username } });
-            },
-            (result) => this.lookupTtl(ttl ?? CACHE_TTL.TTL_2, result),
-            (result) => this.userTagsFor(result)
-        );
-
-        return this.reviveUserDates(user);
-    }
-
-    /**
      * Cached user lookup with OR condition (email or username)
      * Query class -> C2
      */
